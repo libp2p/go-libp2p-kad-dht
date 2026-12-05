@@ -138,11 +138,12 @@ func getCachedRouter() routing.Router {
 
 	now := time.Now()
 	if now.Before(routerCache.expires) {
-		return router
+		// Another goroutine refreshed the cache while we waited for the lock.
+		return routerCache.router
 	}
 	routerCache.router, _ = netroute.New()
 	routerCache.expires = now.Add(routerCacheTime)
-	return router
+	return routerCache.router
 }
 
 // PrivateRoutingTableFilter allows a peer to be added to the routing table if the connections to that peer indicate

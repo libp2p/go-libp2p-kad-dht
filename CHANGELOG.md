@@ -26,6 +26,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `PrivateRoutingTableFilter` no longer skips its local-route check on the first call after the cached routing table expires (and on the very first call). The cache returned the router it had read before refreshing, which is `nil` at startup, so a peer reachable without a gateway could be rejected from the routing table. [#1316](https://github.com/libp2p/go-libp2p-kad-dht/pull/1316)
+
 ## [v0.43.1]
 
 ### Changed

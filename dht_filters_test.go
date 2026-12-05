@@ -5,10 +5,12 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ic "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	netroute "github.com/libp2p/go-netroute"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
@@ -75,5 +77,22 @@ func TestFilterCaching(t *testing.T) {
 	r2 := getCachedRouter()
 	if r1 != r2 {
 		t.Fatal("router should be returned multiple times.")
+	}
+}
+
+func TestGetCachedRouterReturnsRefreshedRouter(t *testing.T) {
+	routerCache.Lock()
+	routerCache.router = nil
+	routerCache.expires = time.Time{}
+	routerCache.Unlock()
+
+	if _, err := netroute.New(); err != nil {
+		t.Skipf("no routing table available: %s", err)
+	}
+
+	// The first call after the cache expired must return the router it just
+	// fetched, not the stale (here nil) value read before the refresh.
+	if getCachedRouter() == nil {
+		t.Fatal("expected the freshly fetched router")
 	}
 }

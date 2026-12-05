@@ -26,6 +26,8 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- `dual`: right after startup, the LAN DHT no longer refuses a peer reachable without a gateway, such as an IPv6 peer on the same link. `PrivateRoutingTableFilter` skipped its local-route check on its first call, because its router cache was still empty. The cache is gone: since `go-netroute` v0.4.0, creating a router is free and each lookup asks the OS directly. This also drops the direct dependency on `github.com/google/gopacket`. [#1317](https://github.com/libp2p/go-libp2p-kad-dht/pull/1317)
+
 ## [v0.43.1]
 
 ### Changed

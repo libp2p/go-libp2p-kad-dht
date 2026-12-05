@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/gammazero/deque v1.2.3
-	github.com/google/gopacket v1.1.19
 	github.com/google/uuid v1.6.0
 	github.com/guillaumemichel/reservedpool v0.3.0
 	github.com/hashicorp/golang-lru v1.0.2

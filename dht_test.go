@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
@@ -1840,7 +1841,7 @@ func minInt(a, b int) int {
 }
 
 func TestFindPeerQueryMinimal(t *testing.T) {
-	testFindPeerQuery(t, 1, 22, 1)
+	bubble(t, func(t *testing.T) { testFindPeerQuery(t, 1, 22, 1) })
 }
 
 func TestFindPeerQuery(t *testing.T) {
@@ -1851,30 +1852,33 @@ func TestFindPeerQuery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping test in short mode")
 	}
-	testFindPeerQuery(t, 5, 40, 3)
+	bubble(t, func(t *testing.T) { testFindPeerQuery(t, 5, 40, 3) })
 }
 
-// NOTE: You must have ATLEAST (minRTRefreshThreshold+1) test peers before using this.
+// testFindPeerQuery must run in a synctest bubble. The bubble's fake clock only
+// moves once every goroutine is blocked, so RPC and liveness check timeouts
+// cannot fire just because a slow machine has not run a peer yet, which drops
+// peers from routing tables.
 func testFindPeerQuery(t *testing.T,
 	bootstrappers, // Number of nodes connected to the querying node
 	leafs, // Number of nodes that might be connected to from the bootstrappers
 	bootstrapConns int, // Number of bootstrappers each leaf should connect to.
 ) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	bucketSize := 4
 	// using bucketSize as Resiliency parameter allows to query to bucketSize
 	// closest peers, since we are looking for the bucketSize closest peers.
 	// Otherwise it is possible that we will miss some and it makes the test
 	// flaky.
-	dhts := setupDHTS(t, ctx, 1+bootstrappers+leafs, BucketSize(bucketSize), Resiliency(bucketSize))
-	defer func() {
-		for _, d := range dhts {
-			d.Close()
-			d.host.Close()
-		}
-	}()
+	//
+	// fixLowPeers stays off: with buckets this small, a routing table can
+	// hold full buckets of replaceable peers while still being "low", and
+	// it keeps re-adding the peer each addition evicted, so the network
+	// never goes quiet.
+	mock := newMockDHTs(t)
+	dhts := make([]*IpfsDHT, 1+bootstrappers+leafs)
+	for i := range dhts {
+		dhts[i] = mock.add(BucketSize(bucketSize), Resiliency(bucketSize), disableFixLowPeersRoutine(t))
+	}
 
 	t.Log("connecting")
 
@@ -1883,18 +1887,15 @@ func testFindPeerQuery(t *testing.T,
 	others := dhts[1:]
 	for i := range leafs {
 		for _, v := range mrand.Perm(bootstrappers)[:bootstrapConns] {
-			connectNoSync(t, ctx, others[v], others[bootstrappers+i])
+			mock.connect(others[v], others[bootstrappers+i])
 		}
 	}
 
 	for i := range bootstrappers {
-		connectNoSync(t, ctx, guy, others[i])
+		mock.connect(guy, others[i])
 	}
 
-	t.Log("waiting for routing tables")
-
-	// give some time for things to settle down
-	waitForWellFormedTables(t, dhts, bootstrapConns, bootstrapConns, 5*time.Second)
+	require.True(t, checkForWellFormedTablesOnce(t, dhts, bootstrapConns, bootstrapConns), "routing tables not well formed after connecting")
 
 	t.Log("refreshing")
 
@@ -1908,11 +1909,11 @@ func testFindPeerQuery(t *testing.T,
 	}
 
 	wg.Wait()
+	// Peers found by the refreshes enter routing tables asynchronously.
+	synctest.Wait()
 
-	t.Log("waiting for routing tables again")
-
-	// Wait for refresh to work. At least one bucket should be full.
-	waitForWellFormedTables(t, dhts, 4, 0, 5*time.Second)
+	// Every routing table should hold at least bucketSize peers.
+	require.True(t, checkForWellFormedTablesOnce(t, dhts, bucketSize, 0), "routing tables not well formed after refresh")
 
 	var peers []peer.ID
 	for _, d := range dhts {
@@ -1924,7 +1925,7 @@ func testFindPeerQuery(t *testing.T,
 	val := "foobar"
 	rtval := kb.ConvertKey(val)
 
-	outpeers, err := guy.GetClosestPeers(ctx, val)
+	outpeers, err := guy.GetClosestPeers(t.Context(), val)
 	require.NoError(t, err)
 
 	sort.Sort(peer.IDSlice(outpeers))

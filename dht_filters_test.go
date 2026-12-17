@@ -2,15 +2,19 @@ package dht
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
 
 	ic "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	netroute "github.com/libp2p/go-netroute"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsRelay(t *testing.T) {
@@ -59,21 +63,69 @@ func (m *mockConn) IsClosed() bool                             { return m.isClos
 func (m *mockConn) As(any) bool                                { return false }
 func (m *mockConn) CloseWithError(network.ConnErrorCode) error { return m.Close() }
 
-func TestFilterCaching(t *testing.T) {
-	ctx := t.Context()
-	d := setupDHT(ctx, t, true)
+// fakeRouter routes every destination through gateway; a nil gateway means
+// the destination is on a directly attached link.
+type fakeRouter struct {
+	gateway net.IP
+}
 
-	remote, _ := manet.FromIP(net.IPv4(8, 8, 8, 8))
-	if privRTFilter(d, []network.Conn{&mockConn{
-		local:  d.Host().Peerstore().PeerInfo(d.Host().ID()),
-		remote: peer.AddrInfo{ID: "", Addrs: []ma.Multiaddr{remote}},
-	}}) {
-		t.Fatal("filter should prevent public remote peers.")
+func (r *fakeRouter) Route(net.IP) (*net.Interface, net.IP, net.IP, error) {
+	return &net.Interface{Name: "fake0"}, r.gateway, nil, nil
+}
+
+func (r *fakeRouter) RouteWithSrc(_ net.HardwareAddr, _, dst net.IP) (*net.Interface, net.IP, net.IP, error) {
+	return r.Route(dst)
+}
+
+// fakeHost is a host.Host that only answers Addrs.
+type fakeHost struct {
+	host.Host
+}
+
+func (fakeHost) Addrs() []ma.Multiaddr { return nil }
+
+type fakeHasHost struct{}
+
+func (fakeHasHost) Host() host.Host { return fakeHost{} }
+
+// stubNewRouter makes privRTFilter use newRouterFunc for the rest of the test.
+func stubNewRouter(t *testing.T, newRouterFunc func() (netroute.Router, error)) {
+	t.Helper()
+	original := newRouter
+	newRouter = newRouterFunc
+	t.Cleanup(func() { newRouter = original })
+}
+
+func connFrom(t *testing.T, ip string) network.Conn {
+	t.Helper()
+	addr, err := manet.FromIP(net.ParseIP(ip))
+	require.NoError(t, err)
+	return &mockConn{remote: peer.AddrInfo{Addrs: []ma.Multiaddr{addr}}}
+}
+
+func TestPrivRTFilter(t *testing.T) {
+	withGateway := func() (netroute.Router, error) {
+		return &fakeRouter{gateway: net.ParseIP("192.168.1.1")}, nil
 	}
+	onLink := func() (netroute.Router, error) { return &fakeRouter{}, nil }
+	noRouter := func() (netroute.Router, error) { return nil, errors.New("no routing table") }
 
-	r1 := getCachedRouter()
-	r2 := getCachedRouter()
-	if r1 != r2 {
-		t.Fatal("router should be returned multiple times.")
+	tests := []struct {
+		name      string
+		newRouter func() (netroute.Router, error)
+		remoteIP  string
+		want      bool
+	}{
+		{"private peer", withGateway, "192.168.1.2", true},
+		{"public peer behind a gateway", withGateway, "8.8.8.8", false},
+		{"public peer on a direct link", onLink, "2001:db8::2", true},
+		{"public peer without routing table", noRouter, "8.8.8.8", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubNewRouter(t, tt.newRouter)
+			got := privRTFilter(fakeHasHost{}, []network.Conn{connFrom(t, tt.remoteIP)})
+			require.Equal(t, tt.want, got)
+		})
 	}
 }

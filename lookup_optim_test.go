@@ -1,6 +1,8 @@
 package dht
 
 import (
+	ks "github.com/whyrusleeping/go-keyspace"
+	"github.com/libp2p/go-libp2p-kad-dht/qpeerset"
 	"context"
 	"math/rand/v2"
 	"testing"
@@ -124,5 +126,40 @@ func TestWaitForRPCsWithoutRPCs(t *testing.T) {
 			returnThreshold: 3,
 		}
 		state.waitForRPCs()
+	})
+}
+
+
+func TestStopFnDoesNotStopWithTooFewPeers(t *testing.T) {
+	const key = "target-key"
+	ksKey := ks.XORKeySpace.Key([]byte(key))
+
+	t.Run("empty peerset", func(t *testing.T) {
+		qps := qpeerset.NewQueryPeerset(key)
+		os := &optimisticState{
+			dht:                 &IpfsDHT{bucketSize: 20},
+			ksKey:               ksKey,
+			peerStates:          map[peer.ID]addProviderRPCState{},
+			individualThreshold: -1,
+			setThreshold:        0.06,
+		}
+		if os.stopFn(qps) {
+			t.Fatal("stopFn prematurely stopped lookup with 0 peers in peerset (bucketSize=20)")
+		}
+	})
+
+	t.Run("single peer", func(t *testing.T) {
+		qps := qpeerset.NewQueryPeerset(key)
+		qps.TryAdd(peer.ID("peer-0"), "")
+		os := &optimisticState{
+			dht:                 &IpfsDHT{bucketSize: 20},
+			ksKey:               ksKey,
+			peerStates:          map[peer.ID]addProviderRPCState{},
+			individualThreshold: -1,
+			setThreshold:        0.06,
+		}
+		if os.stopFn(qps) {
+			t.Fatal("stopFn prematurely stopped lookup with only 1 peer in peerset (bucketSize=20)")
+		}
 	})
 }

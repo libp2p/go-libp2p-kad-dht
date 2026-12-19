@@ -193,7 +193,7 @@ func (os *optimisticState) stopFn(qps *qpeerset.QueryPeerset) bool {
 	// get currently known closest peers and check if any of them is already very close.
 	// If so -> store provider records straight away.
 	closest := qps.GetClosestNInStates(os.dht.bucketSize, qpeerset.PeerHeard, qpeerset.PeerWaiting, qpeerset.PeerQueried)
-	distances := make([]float64, os.dht.bucketSize)
+	distances := make([]float64, len(closest))
 	for i, p := range closest {
 		// calculate distance of peer p to the target key
 		distances[i] = netsize.NormedDistance(p, os.ksKey)
@@ -226,6 +226,11 @@ func (os *optimisticState) stopFn(qps *qpeerset.QueryPeerset) bool {
 	// if we have already contacted/scheduled the RPC for more than bucketSize peers stop the procedure
 	if scheduledAndSuccessCount >= os.dht.bucketSize {
 		return true
+	}
+
+	// Do not apply the set-average termination heuristic until we know a full bucketSize set of peers.
+	if len(distances) < os.dht.bucketSize {
+		return false
 	}
 
 	// calculate average distance of the set of closest peers

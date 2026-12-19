@@ -2,13 +2,16 @@ package dht
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/libp2p/go-libp2p-kad-dht/netsize"
+	"github.com/libp2p/go-libp2p-kad-dht/qpeerset"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ks "github.com/whyrusleeping/go-keyspace"
 )
 
 func randInt(n, except int) int {
@@ -124,5 +127,62 @@ func TestWaitForRPCsWithoutRPCs(t *testing.T) {
 			returnThreshold: 3,
 		}
 		state.waitForRPCs()
+	})
+}
+
+func TestStopFnDoesNotStopWithTooFewPeers(t *testing.T) {
+	const (
+		key        = "target-key"
+		bucketSize = 20
+	)
+	ksKey := ks.XORKeySpace.Key([]byte(key))
+
+	t.Run("single peer", func(t *testing.T) {
+		qps := qpeerset.NewQueryPeerset(key)
+		qps.TryAdd(peer.ID("peer-0"), "")
+		os := &optimisticState{
+			dht:                 &IpfsDHT{bucketSize: bucketSize},
+			ksKey:               ksKey,
+			peerStates:          map[peer.ID]addProviderRPCState{},
+			individualThreshold: -1,
+			setThreshold:        0.06,
+		}
+		if os.stopFn(qps) {
+			t.Fatal("stopFn prematurely stopped lookup with only 1 peer in peerset (bucketSize=20)")
+		}
+	})
+
+	t.Run("bucketSize-1 peers", func(t *testing.T) {
+		qps := qpeerset.NewQueryPeerset(key)
+		for i := range bucketSize - 1 {
+			qps.TryAdd(peer.ID(fmt.Sprintf("peer-%d", i)), "")
+		}
+		os := &optimisticState{
+			dht:                 &IpfsDHT{bucketSize: bucketSize},
+			ksKey:               ksKey,
+			peerStates:          map[peer.ID]addProviderRPCState{},
+			individualThreshold: -1,
+			setThreshold:        2.0,
+		}
+		if os.stopFn(qps) {
+			t.Fatal("stopFn prematurely stopped lookup with bucketSize-1 peers in peerset")
+		}
+	})
+
+	t.Run("bucketSize close peers", func(t *testing.T) {
+		qps := qpeerset.NewQueryPeerset(key)
+		for i := range bucketSize {
+			qps.TryAdd(peer.ID(fmt.Sprintf("peer-%d", i)), "")
+		}
+		os := &optimisticState{
+			dht:                 &IpfsDHT{bucketSize: bucketSize},
+			ksKey:               ksKey,
+			peerStates:          map[peer.ID]addProviderRPCState{},
+			individualThreshold: -1,
+			setThreshold:        2.0,
+		}
+		if !os.stopFn(qps) {
+			t.Fatal("stopFn did not stop lookup with bucketSize close peers in peerset")
+		}
 	})
 }

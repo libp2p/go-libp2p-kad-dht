@@ -135,7 +135,7 @@ func TestStopFnDoesNotStopWithTooFewPeers(t *testing.T) {
 		key        = "target-key"
 		bucketSize = 20
 	)
-		ksKey := ks.XORKeySpace.Key([]byte(key))
+	ksKey := ks.XORKeySpace.Key([]byte(key))
 
 	t.Run("single peer", func(t *testing.T) {
 		qps := qpeerset.NewQueryPeerset(key)

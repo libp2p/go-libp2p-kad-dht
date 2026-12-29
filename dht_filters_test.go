@@ -6,11 +6,17 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	dhtcfg "github.com/libp2p/go-libp2p-kad-dht/internal/config"
+	dhtnet "github.com/libp2p/go-libp2p-kad-dht/internal/net"
+	pb "github.com/libp2p/go-libp2p-kad-dht/pb"
 	ic "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	mocknet "github.com/libp2p/go-libp2p/p2p/net/mock"
 	netroute "github.com/libp2p/go-netroute"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
@@ -128,4 +134,72 @@ func TestPrivRTFilter(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// With FilterInbound, a DHT answers the peers its routing table filter accepts
+// and resets the streams of all others.
+func TestFilterInbound(t *testing.T) {
+	tests := []struct {
+		name     string
+		self     string
+		remote   string
+		onLink   bool
+		off      bool
+		answered bool
+	}{
+		{name: "private address", self: "/ip4/192.168.1.10", remote: "/ip4/192.168.1.20", answered: true},
+		{name: "same public IP", self: "/ip4/8.8.4.4", remote: "/ip4/8.8.4.4", answered: true},
+		{name: "same IPv6 network", self: "/ip6/2001:4860::1", remote: "/ip6/2001:4860::200:ff:fe00:1", answered: true},
+		{name: "no gateway", self: "/ip4/192.168.1.10", remote: "/ip6/2001:db8::2", onLink: true, answered: true},
+		{name: "public address", self: "/ip4/192.168.1.10", remote: "/ip4/8.8.8.8", answered: false},
+		{name: "public address, FilterInbound off", self: "/ip4/192.168.1.10", remote: "/ip4/8.8.8.8", off: true, answered: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := &fakeRouter{gateway: net.ParseIP("192.168.1.1")}
+			if tt.onLink {
+				router.gateway = nil
+			}
+			stubNewRouter(t, func() (netroute.Router, error) { return router, nil })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			mn := mocknet.New()
+			defer mn.Close()
+			self := addMockHost(t, mn, tt.self+"/tcp/4001")
+			remote := addMockHost(t, mn, tt.remote+"/tcp/4002")
+			require.NoError(t, mn.LinkAll())
+
+			d, err := New(self,
+				Mode(ModeServer),
+				ProtocolExtension("/lan"),
+				DisableAutoRefresh(),
+				RoutingTableFilter(PrivateRoutingTableFilter),
+				func(c *dhtcfg.Config) error { c.RoutingTable.FilterInbound = !tt.off; return nil },
+			)
+			require.NoError(t, err)
+			defer d.Close()
+			_, err = mn.ConnectPeers(remote.ID(), self.ID())
+			require.NoError(t, err)
+
+			messenger, err := pb.NewProtocolMessenger(dhtnet.NewMessageSenderImpl(remote, []protocol.ID{"/ipfs/lan/kad/1.0.0"}))
+			require.NoError(t, err)
+			err = messenger.Ping(ctx, self.ID())
+			if tt.answered {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.NotErrorIs(t, err, context.DeadlineExceeded, "stream was not reset")
+			}
+		})
+	}
+}
+
+func addMockHost(t *testing.T, mn mocknet.Mocknet, addr string) host.Host {
+	t.Helper()
+	priv, _, err := ic.GenerateEd25519Key(nil)
+	require.NoError(t, err)
+	h, err := mn.AddPeer(priv, ma.StringCast(addr))
+	require.NoError(t, err)
+	return h
 }

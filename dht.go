@@ -125,6 +125,7 @@ type IpfsDHT struct {
 
 	queryPeerFilter        QueryFilterFunc
 	routingTablePeerFilter RouteTableFilterFunc
+	filterInbound          bool // apply routingTablePeerFilter to inbound streams
 	rtPeerDiversityFilter  peerdiversity.PeerIPGroupFilter
 
 	autoRefresh bool
@@ -333,6 +334,7 @@ func makeDHT(h host.Host, cfg dhtcfg.Config) (*IpfsDHT, error) {
 		lookupCheckCapacity:    cfg.LookupCheckConcurrency,
 		queryPeerFilter:        cfg.QueryPeerFilter,
 		routingTablePeerFilter: cfg.RoutingTable.PeerFilter,
+		filterInbound:          cfg.RoutingTable.FilterInbound,
 		rtPeerDiversityFilter:  cfg.RoutingTable.DiversityFilter,
 		addrFilter:             cfg.AddressFilter,
 		shuffle:                rand.Shuffle,

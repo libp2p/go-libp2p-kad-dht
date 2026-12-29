@@ -72,7 +72,12 @@ type Config struct {
 		LatencyTolerance    time.Duration
 		CheckInterval       time.Duration
 		PeerFilter          RouteTableFilterFunc
-		DiversityFilter     peerdiversity.PeerIPGroupFilter
+		// FilterInbound applies PeerFilter to inbound requests too: the DHT
+		// then answers only peers it could have in its routing table. The dual
+		// DHT sets it for the LAN. It must stay off on a public DHT, which
+		// answers clients as well.
+		FilterInbound   bool
+		DiversityFilter peerdiversity.PeerIPGroupFilter
 		// PersistInterval is how often the routing table is saved to the
 		// Datastore; zero disables saving and seeding from saved peers.
 		PersistInterval time.Duration

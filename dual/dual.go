@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/ipfs/go-cid"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p-kad-dht/amino"
 	"github.com/libp2p/go-libp2p-kad-dht/internal"
+	dhtcfg "github.com/libp2p/go-libp2p-kad-dht/internal/config"
 	kb "github.com/libp2p/go-libp2p-kbucket"
 	"github.com/libp2p/go-libp2p-kbucket/peerdiversity"
 	helper "github.com/libp2p/go-libp2p-routing-helpers"
@@ -91,6 +93,15 @@ func DHTOption(opts ...dht.Option) Option {
 	}
 }
 
+// filterInbound makes the LAN DHT answer only the peers its routing table filter
+// accepts. It leaves a LAN DHT without LanExtension alone: DHTOption with a
+// dht.ProtocolPrefix drops the extension, and the LAN DHT then also gets the
+// requests meant for the WAN DHT.
+func filterInbound(c *dhtcfg.Config) error {
+	c.RoutingTable.FilterInbound = strings.HasSuffix(string(c.ProtocolPrefix), string(LanExtension))
+	return nil
+}
+
 // New creates a new DualDHT instance. Options provided are forwarded on to the two concrete
 // IpfsDHT internal constructions, modulo additional options used by the Dual DHT to enforce
 // the LAN-vs-WAN distinction.
@@ -145,6 +156,7 @@ func New(h host.Host, options ...Option) (*DHT, error) {
 	if wan.Mode() != dht.ModeClient {
 		cfg.lan = append(cfg.lan, dht.Mode(dht.ModeServer))
 	}
+	cfg.lan = append(cfg.lan, filterInbound)
 	lan, err := dht.New(h, cfg.lan...)
 	if err != nil {
 		// the WAN DHT is already running, and the caller gets no handle to it

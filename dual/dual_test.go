@@ -15,12 +15,15 @@ import (
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p-kad-dht/internal"
 	dhtcfg "github.com/libp2p/go-libp2p-kad-dht/internal/config"
+	"github.com/libp2p/go-libp2p-kad-dht/internal/net"
 	test "github.com/libp2p/go-libp2p-kad-dht/internal/testing"
+	pb "github.com/libp2p/go-libp2p-kad-dht/pb"
 	kb "github.com/libp2p/go-libp2p-kbucket"
 	record "github.com/libp2p/go-libp2p-record"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	peerstore "github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/core/protocol"
 	peertest "github.com/libp2p/go-libp2p/core/test"
 	bhost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	swarmt "github.com/libp2p/go-libp2p/p2p/net/swarm/testing"
@@ -506,4 +509,88 @@ func TestOnlyWANPersistsRoutingTable(t *testing.T) {
 
 	require.True(t, dstore.read("/kad-dht/routing-table/ipfs/kad/1.0.0"), "the WAN DHT loads its snapshot")
 	require.False(t, dstore.read("/kad-dht/routing-table/ipfs/lan/kad/1.0.0"), "the LAN DHT loads a snapshot")
+}
+
+func newLoopbackHost(t *testing.T) host.Host {
+	t.Helper()
+	h, err := bhost.NewHost(swarmt.GenSwarm(t, swarmt.OptDisableReuseport), new(bhost.HostOpts))
+	require.NoError(t, err)
+	h.Start()
+	t.Cleanup(func() { h.Close() })
+	return h
+}
+
+func newMessenger(t *testing.T, h host.Host, proto protocol.ID) *pb.ProtocolMessenger {
+	t.Helper()
+	m, err := pb.NewProtocolMessenger(net.NewMessageSenderImpl(h, []protocol.ID{proto}))
+	require.NoError(t, err)
+	return m
+}
+
+// The LAN DHT answers only the peers its routing table filter accepts, so that
+// others don't learn who is on the local network.
+func TestLANAnswersOnlyLocalPeers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// all hosts are on loopback, so the filter decides who counts as local
+	filter, local := MkFilterForPeer()
+	d, err := New(newLoopbackHost(t), DHTOption(dht.DisableAutoRefresh()), LanDHTOption(dht.RoutingTableFilter(filter)))
+	require.NoError(t, err)
+	defer d.Close()
+
+	neighbour, err := dht.New(newLoopbackHost(t), dht.DisableAutoRefresh(), dht.Mode(dht.ModeServer), dht.ProtocolExtension(LanExtension))
+	require.NoError(t, err)
+	defer neighbour.Close()
+	local.allow = neighbour.PeerID()
+	connect(ctx, t, d.LAN, neighbour)
+
+	outsider := newLoopbackHost(t)
+	self := d.LAN.PeerID()
+	require.NoError(t, outsider.Connect(ctx, peer.AddrInfo{ID: self, Addrs: d.LAN.Host().Addrs()}))
+
+	const lanProtocol = "/ipfs/lan/kad/1.0.0"
+	fromNeighbour := newMessenger(t, neighbour.Host(), lanProtocol)
+	fromOutsider := newMessenger(t, outsider, lanProtocol)
+	requests := map[string]func(*pb.ProtocolMessenger) error{
+		"FIND_NODE": func(m *pb.ProtocolMessenger) error {
+			_, err := m.GetClosestPeers(ctx, self, peer.ID(lancid.Hash()))
+			return err
+		},
+		"GET_PROVIDERS": func(m *pb.ProtocolMessenger) error {
+			_, _, err := m.GetProviders(ctx, self, lancid.Hash())
+			return err
+		},
+		"GET_VALUE": func(m *pb.ProtocolMessenger) error {
+			_, _, err := m.GetValue(ctx, self, "/v/hello")
+			return err
+		},
+	}
+	for name, request := range requests {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, request(fromNeighbour))
+			require.Error(t, request(fromOutsider))
+			require.NoError(t, ctx.Err(), "stream was not reset")
+		})
+	}
+}
+
+// A ProtocolPrefix given to both DHTs drops LanExtension, so both serve the
+// same protocol and the LAN DHT must not turn away the peers of the WAN DHT.
+func TestSharedProtocolAnswersEveryone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	filter, _ := MkFilterForPeer()
+	d, err := New(newLoopbackHost(t),
+		DHTOption(dht.ProtocolPrefix("/test"), dht.DisableAutoRefresh()),
+		LanDHTOption(dht.RoutingTableFilter(filter)),
+	)
+	require.NoError(t, err)
+	defer d.Close()
+
+	outsider := newLoopbackHost(t)
+	self := d.LAN.PeerID()
+	require.NoError(t, outsider.Connect(ctx, peer.AddrInfo{ID: self, Addrs: d.LAN.Host().Addrs()}))
+	require.NoError(t, newMessenger(t, outsider, "/test/kad/1.0.0").Ping(ctx, self))
 }

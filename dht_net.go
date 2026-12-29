@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/libp2p/go-libp2p-kad-dht/internal/metrics"
 	"github.com/libp2p/go-libp2p-kad-dht/internal/net"
@@ -23,6 +24,10 @@ var ErrReadTimeout = net.ErrReadTimeout
 
 // handleNewStream implements the network.StreamHandler
 func (dht *IpfsDHT) handleNewStream(s network.Stream) {
+	if !dht.servesPeer(s.Conn().RemotePeer()) {
+		_ = s.Reset()
+		return
+	}
 	if dht.handleNewMessage(s) {
 		// If we exited without error, close gracefully.
 		_ = s.Close()
@@ -30,6 +35,11 @@ func (dht *IpfsDHT) handleNewStream(s network.Stream) {
 		// otherwise, send an error.
 		_ = s.Reset()
 	}
+}
+
+// servesPeer reports whether requests from p are answered.
+func (dht *IpfsDHT) servesPeer(p peer.ID) bool {
+	return !dht.filterInbound || dht.routingTablePeerFilter == nil || dht.routingTablePeerFilter(dht, p)
 }
 
 // Returns true on orderly completion of writes (so we can Close the stream).

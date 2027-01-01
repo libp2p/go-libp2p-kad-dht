@@ -25,6 +25,9 @@ import (
 
 var dhtReadMessageTimeout = 10 * time.Second
 
+// Bound writes when the caller hasn't set a deadline.
+const dhtWriteMessageTimeout = 10 * time.Second
+
 // ErrReadTimeout is an error that occurs when no message is read within the timeout period.
 var ErrReadTimeout = errors.New("timed out reading response")
 
@@ -234,11 +237,8 @@ func (ms *peerMessageSender) SendMessage(ctx context.Context, pmes *pb.Message) 
 			return err
 		}
 
-		if err := ms.writeMsg(pmes); err != nil {
-			_ = ms.s.Reset()
-			ms.s = nil
-
-			if retry {
+		if err := ms.writeMsg(ctx, pmes); err != nil {
+			if retry || err == context.Canceled || err == context.DeadlineExceeded {
 				logger.Debugw("error writing message", "error", err)
 				return err
 			}
@@ -271,11 +271,8 @@ func (ms *peerMessageSender) SendRequest(ctx context.Context, pmes *pb.Message) 
 			return nil, err
 		}
 
-		if err := ms.writeMsg(pmes); err != nil {
-			_ = ms.s.Reset()
-			ms.s = nil
-
-			if retry {
+		if err := ms.writeMsg(ctx, pmes); err != nil {
+			if retry || err == context.Canceled || err == context.DeadlineExceeded {
 				logger.Debugw("error writing message", "error", err)
 				return nil, err
 			}
@@ -313,8 +310,30 @@ func (ms *peerMessageSender) SendRequest(ctx context.Context, pmes *pb.Message) 
 	}
 }
 
-func (ms *peerMessageSender) writeMsg(pmes *pb.Message) error {
-	return WriteMsg(ms.s, pmes)
+func (ms *peerMessageSender) writeMsg(ctx context.Context, pmes *pb.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dhtWriteMessageTimeout)
+		defer cancel()
+	}
+
+	// A partial frame can't be reused. Reset only this stream, even if
+	// cancellation races with the next send to the same peer.
+	s := ms.s
+	stop := context.AfterFunc(ctx, func() { _ = s.Reset() })
+	err := WriteMsg(s, pmes)
+	if !stop() {
+		ms.s = nil
+		return ctx.Err()
+	}
+	if err != nil {
+		_ = s.Reset()
+		ms.s = nil
+	}
+	return err
 }
 
 func (ms *peerMessageSender) ctxReadMsg(ctx context.Context, mes *pb.Message) error {

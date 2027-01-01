@@ -26,6 +26,7 @@ The following emojis are used to highlight certain changes:
 
 ### Fixed
 
+- DHT message and request writes now stop when the caller cancels or its deadline expires. Without a deadline, writes time out after 10 seconds. This prevents a stalled write from tying up a provider worker indefinitely. [#1324](https://github.com/libp2p/go-libp2p-kad-dht/issues/1324)
 - `dual`: right after startup, the LAN DHT no longer refuses a peer reachable without a gateway, such as an IPv6 peer on the same link. `PrivateRoutingTableFilter` skipped its local-route check on its first call, because its router cache was still empty. The cache is gone: since `go-netroute` v0.4.0, creating a router is free and each lookup asks the OS directly. This also drops the direct dependency on `github.com/google/gopacket`. [#1317](https://github.com/libp2p/go-libp2p-kad-dht/pull/1317)
 - `Provide` with `EnableOptimisticProvide` no longer ends its lookup early when it knows fewer than `bucketSize` reachable peers, for example with a nearly empty routing table. It used to store the provider record with only those few peers, often not the closest ones to the key, and still return success. [#1323](https://github.com/libp2p/go-libp2p-kad-dht/pull/1323)
 
